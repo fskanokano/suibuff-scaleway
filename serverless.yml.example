@@ -1,0 +1,35 @@
+service: suibuff-scaleway
+frameworkVersion: '3'
+
+provider:
+  name: scaleway
+  runtime: node22
+  region: fr-par
+  # 推荐 fr-par（巴黎）或 nl-ams（阿姆斯特丹）；巴黎与原 Workers 的美国出口最接近
+  # 凭证来自 `scw login` 或环境变量 SCW_SECRET_KEY / SCW_PROJECT_ID
+
+plugins:
+  - serverless-scaleway-functions
+
+functions:
+  suibuff:
+    handler: handler.handle
+    # 文件 handler.js 中的 handle 函数，对应 Scaleway handler 语法 `<file>.<function>`
+    # 参考 https://www.scaleway.com/en/docs/serverless-functions/reference-content/functions-handlers/
+    runtime: node22
+    memoryLimit: 256
+    timeout: 300s
+    minScale: 0
+    maxScale: 20
+    privacy: public  # public=无需 IAM；private=需 X-Auth-Token
+    # 自定义域（可选，需先在控制台创建）：
+    # customDomains:
+    #   - hostname: api.example.com
+    env:
+      FREEBUFF_API_KEY: ${env:FREEBUFF_API_KEY, 'freebuff-default-key'}
+      FREEBUFF_DEBUG: 'false'
+      CODEBUFF_API: ${env:CODEBUFF_API, ''}
+    secretEnv:
+      FREEBUFF_TOKEN: ${env:FREEBUFF_TOKEN}
+      RELAY_KEY: ${env:RELAY_KEY, ''}
+    # 触发器默认即 HTTP，无需额外配置

@@ -1,0 +1,28 @@
+{
+  "name": "suibuff-scaleway",
+  "version": "1.8.10.2",
+  "description": "freebuff2api-workers Scaleway Serverless Functions adapter — minimal-change port of worker.js (AGPL-3.0)",
+  "type": "module",
+  "main": "handler.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node handler.js",
+    "test": "node --test test/*.test.js",
+    "zip": "zip -r function.zip handler.js worker.js package.json"
+  },
+  "keywords": [
+    "scaleway",
+    "serverless-functions",
+    "freebuff",
+    "codebuff",
+    "openai-compat"
+  ],
+  "author": "fskanokano",
+  "license": "AGPL-3.0",
+  "dependencies": {},
+  "devDependencies": {
+    "@scaleway/serverless-functions": "^1.1.2"
+  }
+}
