@@ -27,6 +27,7 @@
 - [改了哪些地方（最小改动清单）](#改了哪些地方最小改动清单)
 - [Scaleway Functions vs Containers](#scaleway-functions-vs-containers)
 - [调用示例](#调用示例)
+- [计费与免费额度](#计费与免费额度)
 - [Skill](#skill)
 - [许可证](#许可证)
 
@@ -298,6 +299,29 @@ curl https://<func>.functions.fnc.fr-par.scw.cloud/v1/responses \
 ```
 
 OpenAI SDK / one-api / LobeChat / NextChat 等将 Base URL 设为 `https://<func>.functions.fnc.fr-par.scw.cloud/v1`，API Key 填 `FREEBUFF_API_KEY` 即可。
+
+---
+
+## 计费与免费额度
+
+> **是不是免费？** 是 **“每月免费额度 + 超额按量”**（每账号每月，非按函数）。个人代理通常 **€0**。详见 [BILLING.md](BILLING.md)（截至 2026-08-29，含官方调价与真实体验）。
+
+| 维度 | 免费额度/月 | 超额单价（税前，2026-06-01 起） |
+|------|-------------|----------------------------------|
+| 请求 | 1,000,000 次 | €0.15 / 1M |
+| 资源消耗 `GB·s = MB/1024 × s` | 400,000 GB·s | **执行** €0.000017 / GB·s；**保温** €0.000005 / GB·s（仅 `min_scale>0`） |
+| 流量/日志 | — | 入/出流量免费；Cockpit 日志 7 天 / 指标 31 天免费 |
+
+**suibuff 估算**（256 MB，3s/次）：月 90k 次 → 67k GB·s → **€0**；月 450k → 337k → **€0**；月 1M → 750k GB·s 超 350k → 约 **€6**。`min_scale=0` 时无保温费，`min_scale=1` 全月保温约 +€3.24。
+
+**怎么看是否超额**：
+- **Cost Manager**：控制台 `Billing → Consumption → Cost Manager` 筛 `Serverless / Serverless Functions / 本月`（[How to use the cost manager](https://www.scaleway.com/en/docs/billing/how-to/use-the-cost-manager/)）。
+- **账单**：`Invoice → Serverless Function Free Tier` 区块显示已省金额，无该区块即未超额。
+- **告警**：`Billing → Consumption → Billing alerts` 设 €1/€5 多档（SMS/Email/Webhook），基于实付金额触发（[Billing alerts](https://www.scaleway.com/en/docs/billing/how-to/use-billing-alerts/)）。
+- **API**：`GET /billing/v2beta1/consumptions?billing_period=2026-08&category_name=Serverless`（[Billing API](https://www.scaleway.com/en/developers/api/billing/consumption)）。
+- **运行时**：`Cockpit → Serverless Functions Overview/Logs` 看请求/内存/状态码趋势（[Monitor Function](https://www.scaleway.com/en/docs/serverless-functions/how-to/monitor-function/)）。
+
+> 价格税前、免费额度无过期但可能调整；以 [Serverless Pricing](https://www.scaleway.com/en/pricing/serverless/)（2026-08-12）与控制台估算器为准。调价公告：2026-04-26 生效 2026-06-01（执行 €0.000012→€0.000017，保温 €0.0000036→€0.000005）。
 
 ---
 
