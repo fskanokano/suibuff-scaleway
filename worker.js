@@ -16,7 +16,7 @@ function isDebug(env) {
 }
 const DEFAULT_MODEL = "mimo/mimo-v2.5";
 const DEFAULT_API_KEY = "freebuff-default-key";
-const VERSION = "1.8.10.2";
+const VERSION = "1.8.11-dev";
 const CONTEXT_PRUNER_AGENT = "context-pruner";
 const SDK_UA = "ai-sdk/openai-compatible/1.0.25/codebuff";
 const DESKTOP_UA = "Freebuff-CLI/0.0.138";
@@ -330,17 +330,25 @@ function modelPoolCategory(modelId) {
   }
   // 硬编码兜底
   if (PREMIUM_QUOTA_MODELS.has(modelId)) return "premium";
+  if (GLM_QUOTA_MODELS.has(modelId)) return "glm";
   if (STANDARD_MODELS.has(modelId)) return "standard";
   return null;
 }
 
 
 // 模型 → session 用模型名 / 上游 agentId / 上游 chat 模型名
-// 只保留 1 个硬编码兜底（极端情况下至少有一个可用）：
-//   - mimo/mimo-v2.5   STANDARD 模型
-// 其余模型全部由动态拉取提供（官方源 → GitHub Releases JSON → 这个兜底）
+// 同步 SUPPORTED_FREEBUFF_MODELS（7 个活跃，3 个 PAUSED 仍可识别但不展示）：
+// - 活跃：mimo 2.5, DeepSeek V4 Flash 07/31, GPT-5.6 Luna, Solar Pro 4, GLM 5.2, GLM 5.3 Flash, Fable 5
+// - PAUSED：minimax-m3, deepseek-v4-pro, ox-alpha（保留可识别，handleModels 过滤）
+// 其余由动态拉取（official GitHub raw → jsDelivr → Releases JSON）补充，硬编码为离线兜底。
 const MODELS = [
   { id: "mimo/mimo-v2.5", session: "mimo/mimo-v2.5", agent: "base2-free-mimo", upstream: "mimo/mimo-v2.5" },
+  { id: "deepseek/deepseek-v4-flash", session: "deepseek/deepseek-v4-flash", agent: "base2-free-deepseek-flash", upstream: "deepseek/deepseek-v4-flash" },
+  { id: "openai/gpt-5.6-luna", session: "openai/gpt-5.6-luna", agent: "base2-free-luna", upstream: "openai/gpt-5.6-luna" },
+  { id: "upstage/solar-pro4", session: "upstage/solar-pro4", agent: "base2-free-solar-pro4", upstream: "upstage/solar-pro4" },
+  { id: "z-ai/glm-5.2", session: "z-ai/glm-5.2", agent: "base2-free-glm", upstream: "z-ai/glm-5.2" },
+  { id: "z-ai/glm-5.3-flash", session: "z-ai/glm-5.3-flash", agent: "base2-free-glm-5-3-flash", upstream: "z-ai/glm-5.3-flash" },
+  { id: "anthropic/claude-fable-5", session: "anthropic/claude-fable-5", agent: "base2-free-fable", upstream: "anthropic/claude-fable-5" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -365,26 +373,31 @@ const MODELS = [
 // 额度池只用于选号，绝不改变调用方请求的模型。
 // ---------------------------------------------------------------------------
 const PREMIUM_QUOTA_MODELS = new Set([
-  "deepseek/deepseek-v4-pro",
   "openai/gpt-5.6-luna",
-  "minimax/minimax-m3",
+  "upstage/solar-pro4",
   "meta/muse-spark-1.2-contributor",
+]);
+const GLM_QUOTA_MODELS = new Set([
+  "z-ai/glm-5.2",
 ]);
 const STANDARD_MODELS = new Set([
   "deepseek/deepseek-v4-flash",
   "mimo/mimo-v2.5",
+  "z-ai/glm-5.3-flash",
+  "anthropic/claude-fable-5",
 ]);
 
 // ---------------------------------------------------------------------------
-// 官方暂停/不可用模型（2026-08-18 官方限免层暂停 DeepSeek V4 Flash）：
-// 不出现在模型列表；请求这些模型时显式返回 unsupported_model，不静默替换。
-// 需要扩展暂停名单时改这里（或后续接 env PAUSED_MODELS 覆盖）。
+// 官方暂停/不可用模型（同步 FREEBUFF_PAUSED_FREE_MODEL_IDS，2026-08-29 实测）：
+// - minimax/minimax-m3  2026-08-20  PAUSED（成本 $213/hr）
+// - deepseek/deepseek-v4-pro 2026-08-26 PAUSED（双倍峰时定价，GLM 5.3 Flash 仅 1/8）
+// - stealth/ox-alpha 2026-08-27 PAUSED（匿名托管方结束免费推广）
+// 不出现在模型列表；请求时显式返回 unsupported_model。Flash 已于 2026-08-28 重新 unlimited 并移出 PAUSED。
 // ---------------------------------------------------------------------------
 const PAUSED_MODELS = new Set([
-  "deepseek/deepseek-v4-flash",
-  // 2026-08-20 官方下线 MiniMax M3（FREEBUFF_PAUSED_FREE_MODEL_IDS），
-  // admission 返回 410 model_unavailable，新会话必然失败。
   "minimax/minimax-m3",
+  "deepseek/deepseek-v4-pro",
+  "stealth/ox-alpha",
 ]);
 
 function isPausedModel(modelId) {
@@ -913,17 +926,61 @@ function behaviorDue(key) {
   return false;
 }
 
-// 稳定指纹：token 派生，同一账号永远一致（官方 enhanced- 前缀 + 哈希）
-// CF Workers 无同步 WebCrypto，用轻量确定性哈希（FNV-1a 双种子 + hex）
+// 稳定指纹：token 派生，同一账号永远一致（官方 enhanced- 前缀 + sha256 base64url）
+// 官方 cli/src/utils/fingerprint.ts:84 用 machineId+MAC+CPU/OS 经 sha256→enhanced-<base64url>
+// 此处用 token 的确定性派生（号内稳定、号间离散），优先用 Node createHash 同步生成 32 字节真随机长度，回退 FNV 扩展至 43 字符，保证长度与官方一致以避弱指纹检测
 function stableFingerprint(token) {
-  let h1 = 0x811c9dc5, h2 = 0x01000193;
-  const s = "freebuff-fp-v2:" + token;
+  const salt = "freebuff-fp-v3:";
+  try {
+    // Node 同步 sha256（Scaleway node22 可用；CF Workers 无 createHash 会回退）
+    const g = globalThis;
+    let createHash = null;
+    if (g.process && g.process.getBuiltinModule) {
+      try { createHash = g.process.getBuiltinModule('node:crypto')?.createHash; } catch {}
+    }
+    if (!createHash && typeof require !== 'undefined') {
+      try { createHash = require('node:crypto').createHash; } catch {}
+    }
+    if (createHash) {
+      const hash = createHash('sha256').update(salt + token).digest('base64url');
+      return "enhanced-" + hash;
+    }
+  } catch {}
+  // 回退：FNV-1a 双种子扩展至 32 hex + 额外混合，保证 32 字符以上
+  let h1 = 0x811c9dc5, h2 = 0x01000193, h3 = 0x811c9dc5 ^ 0x5f356495, h4 = 0x01000193 ^ 0x6b8e9ef1;
+  const s = salt + token;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
     h2 = Math.imul(h2 ^ c, 0x85ebca6b) >>> 0;
+    h3 = Math.imul(h3 ^ (c ^ 0x55), 0xc2b2ae35) >>> 0;
+    h4 = Math.imul(h4 ^ (c ^ 0xaa), 0x27d4eb2f) >>> 0;
   }
-  return "enhanced-" + h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+  const hex = [h1, h2, h3, h4].map(v => v.toString(16).padStart(8, "0")).join("");
+  // 转 base64url 风格（hex→base64url 截断）以接近官方 43 字符
+  try {
+    const bytes = hex.match(/.{2}/g).map(b => parseInt(b, 16));
+    let b64 = btoa(String.fromCharCode(...bytes));
+    b64 = b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/,'');
+    return "enhanced-" + b64 + hex.slice(0, 8);
+  } catch {}
+  return "enhanced-" + hex;
+}
+
+// 号内稳定、号间离散的设备信息（避免全量 macos/shanghai 强协同信号）
+// 官方 cli/src/hooks/use-gravity-ad.ts:715 从 Intl 与 platform 实时取，此处按 token 确定性派生，多号离散、低熵但真实
+function deriveDevice(token) {
+  const str = stableFingerprint(token);
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+  const oses = ["macos", "windows", "linux"];
+  const timezones = ["Asia/Shanghai", "America/Los_Angeles", "America/New_York", "Europe/Paris", "Europe/London", "Asia/Tokyo"];
+  const locales = ["zh-CN", "en-US", "en-GB", "ja-JP", "zh-TW", "en-CA"];
+  return {
+    os: oses[h % oses.length],
+    timezone: timezones[(h >>> 3) % timezones.length],
+    locale: locales[(h >>> 6) % locales.length],
+  };
 }
 
 // 广告链：POST /ads 拉取 → 若有 impUrl 则 POST /ads/impression 上报曝光。
@@ -934,11 +991,12 @@ async function runNormalClientBehavior(token, clientFingerprint) {
   // 1) 广告拉取 + 曝光（每 30 分钟一次，避免每个请求都打广告接口）
   if (behaviorDue("ads:" + token)) {
     try {
+      const device = deriveDevice(token);
       const ad = await enqueueUp("POST", "/api/v1/ads", token, {
         provider: "gravity",
         sessionId: crypto.randomUUID(),
         surface: "waiting_room",
-        device: { os: "macos", timezone: "Asia/Shanghai", locale: "zh-CN" },
+        device,
         userAgent: DESKTOP_UA,
       }, { "User-Agent": DESKTOP_UA, "Content-Type": "application/json" }, 6000);
       const impUrl = ad.data && Array.isArray(ad.data.ads) && ad.data.ads[0] && ad.data.ads[0].impUrl;
@@ -1093,10 +1151,26 @@ const UPSTREAM_KEYS = [
   "temperature", "tool_choice", "tools", "top_logprobs", "top_p", "top_k", "user",
 ];
 
-// 官方 free-mode marker 要求系统提示必须以 "You are Buffy, the strategic coding assistant."
-// 字节级开头（服务端 hasFreebuffRootSystemPromptOpening 检查，旧 `[System Override...]`
-// 前缀绕过已被官方修补并返回 403 free_mode_cli_required）。
+// 官方 free-mode marker 要求系统提示必须以 Buffy 开头（服务端 hasFreebuffRootSystemPromptOpening 精确前缀检查）
+// 5 种合法开头（free-agents.ts:729 FREEBUFF_ROOT_SYSTEM_PROMPT_OPENINGS），任一匹配即过：
+// - You are Buffy, the strategic coding assistant.（base2-free-*）
+// - You are Buffy, the coding agent behind Codebuff.（base3-free-*）
+// - You are Buffy, the Freebuff Cloud project planner.
+// - You are Buffy, the auto-run agent behind Freebuff Desktop.
+// - You are Buffy, a strategic assistant that orchestrates...（legacy 0.0.119 前）
 const BUFFY = "You are Buffy, the strategic coding assistant.";
+const BUFFY_OPENINGS = [
+  "You are Buffy, the strategic coding assistant.",
+  "You are Buffy, the coding agent behind Codebuff.",
+  "You are Buffy, the Freebuff Cloud project planner.",
+  "You are Buffy, the auto-run agent behind Freebuff Desktop.",
+  "You are Buffy, a strategic assistant that orchestrates complex coding tasks through specialized sub-agents.",
+];
+function hasBuffyOpening(text) {
+  if (typeof text !== "string") return false;
+  const trimmed = text.trimStart();
+  return BUFFY_OPENINGS.some((o) => trimmed.startsWith(o));
+}
 
 function normalizeMessages(messages) {
   if (!Array.isArray(messages)) return [];
@@ -1109,13 +1183,13 @@ function normalizeMessages(messages) {
     if (item.role === "system") {
       hasSystem = true;
       item.cache_control = { type: "ephemeral" };
-      // 注入官方 Buffy 前缀（服务器 hasFreebuffRootSystemPromptOpening 字节级校验）。
-      // 字符串和数组(content 为 [{type:'text',text}]，OpenAI SDK 常见)都要处理。
+      // 注入官方 Buffy 前缀（hasFreebuffRootSystemPromptOpening：trimStart + startsWith 5 选一）
+      // 避免对已含合法开头的消息重复前缀（否则开销且易触发风控“叠加 Buffy”检测）
       if (typeof item.content === "string") {
-        if (!item.content.startsWith(BUFFY)) item.content = BUFFY + item.content;
+        if (!hasBuffyOpening(item.content)) item.content = BUFFY + item.content;
       } else if (Array.isArray(item.content)) {
         const firstText = item.content.find((c) => c && c.type === "text" && typeof c.text === "string");
-        if (firstText && !firstText.text.startsWith(BUFFY)) firstText.text = BUFFY + firstText.text;
+        if (firstText && !hasBuffyOpening(firstText.text)) firstText.text = BUFFY + firstText.text;
       }
     }
     out.push(item);
@@ -1130,18 +1204,20 @@ function normalizeMessages(messages) {
 // 档位升序 ladder：minimal < low < medium < high < xhigh < max < ultra
 const REASONING_EFFORT_RANK = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
-// 官方 per-model efforts：
-//   - deepseek-v4-flash: [low, high, max]（无 medium）
-//   - deepseek-v4-pro:   [high, max]
-//   - gpt-5.6-luna:      EFFORTS_THROUGH_MAX（low..max）
-//   - muse-spark:        EFFORTS_THROUGH_XHIGH（low..xhigh，ALWAYS reasons，none=400）
-//   - minimax-m3:        无 effort（官方 adaptive/disabled thinking，不设档位）
+// 官方 per-model efforts（同步 freebuff-models.ts:494-543，2026-08-29）：
+//   - deepseek-v4-flash / deepseek-v4-pro / ox-alpha: [low, high, max]（无 medium，medium→high 兼容）
+//   - gpt-5.6-luna / luna-es / solar-pro4: EFFORTS_THROUGH_MAX（low, medium, high, xhigh, max）
+//   - muse-spark: EFFORTS_THROUGH_XHIGH（minimal, low, medium, high, xhigh，ALWAYS reasons，none=400）
+//   - minimax-m3 / glm 5.2 / mimo 等：无 effort（adaptive/disabled thinking，不设档位）
 //   - 未列出的模型：无限制，原样透传
 const MODEL_EFFORTS = {
   "deepseek/deepseek-v4-flash": ["low", "high", "max"],
-  "deepseek/deepseek-v4-pro": ["high", "max"],
-  "openai/gpt-5.6-luna": ["low", "medium", "high", "max"],
-  "meta/muse-spark-1.2-contributor": ["low", "medium", "high", "xhigh"],
+  "deepseek/deepseek-v4-pro": ["low", "high", "max"],
+  "stealth/ox-alpha": ["low", "high", "max"],
+  "openai/gpt-5.6-luna": ["low", "medium", "high", "xhigh", "max"],
+  "openai/gpt-5.6-luna-es": ["low", "medium", "high", "xhigh", "max"],
+  "upstage/solar-pro4": ["low", "medium", "high", "xhigh", "max"],
+  "meta/muse-spark-1.2-contributor": ["minimal", "low", "medium", "high", "xhigh"],
 };
 
 function clampReasoningEffort(requested, allowed) {
@@ -1163,10 +1239,15 @@ function clampReasoningEffort(requested, allowed) {
 
 function normalizeReasoningEffort(model, effort) {
   if (effort === undefined || effort === null) return effort;
+  const raw = String(effort);
+  // DeepSeek 兼容：medium→high（freebuff-models.ts:3077 resolveFreebuffReasoningEffort）
+  if (raw === "medium" && (model === "deepseek/deepseek-v4-flash" || model === "deepseek/deepseek-v4-pro")) {
+    return "high";
+  }
   const allowed = MODEL_EFFORTS[model];
-  if (!allowed) return effort; // 模型未列 → 不干预
-  const clamped = clampReasoningEffort(String(effort), allowed);
-  return clamped === String(effort) ? effort : clamped;
+  if (!allowed) return effort; // 模型未列 → 不干预（保留原值交上游）
+  const clamped = clampReasoningEffort(raw, allowed);
+  return clamped === raw ? effort : clamped;
 }
 
 function buildUpstreamPayload(params, mc, sess, runId) {
